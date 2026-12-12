@@ -31,7 +31,7 @@ target=$(printf '%s\n' "$content" | awk '
 
 if [ -n "$target" ]; then
   tmux send-keys -t "$pane" -l "$target"
-  printf '%s' "$target" | pbcopy
+  printf '%s' "$target" | clip
   tmux display-message -t "$pane" "Copied: $target"
 else
   tmux display-message -t "$pane" "paste-line-above-prompt: nothing found"

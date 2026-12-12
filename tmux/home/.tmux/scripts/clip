@@ -1,0 +1,8 @@
+#!/bin/sh
+# Copy stdin to the system clipboard.
+# macOS: pbcopy. Elsewhere (e.g. over SSH): tmux sends it to the attached
+# terminal as OSC 52, which needs `set-clipboard on` in every tmux on the way.
+if command -v pbcopy >/dev/null 2>&1; then
+  exec pbcopy
+fi
+exec tmux load-buffer -w -

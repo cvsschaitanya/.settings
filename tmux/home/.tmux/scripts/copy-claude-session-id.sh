@@ -18,5 +18,5 @@ else
   exit 1
 fi
 
-printf %s "$session_id" | pbcopy
+printf %s "$session_id" | clip
 tmux display-message -d 1500 "Copied session id: $session_id"
