@@ -14,7 +14,7 @@
 # with the current session's value rather than looped. Keeping the formats in a
 # script file avoids that entirely.
 #
-# Modes: pick | next | prev | new <name> [dir] | add <name> [dir]
+# Modes: pick | windows | next | prev | new <name> [dir] | add <name> [dir] | pick-rows | unalias <row>
 #      | move left|right | render | closed <session> | click <range>
 
 # Empty when no client is attached, which the hook-fired modes have to survive:
@@ -145,17 +145,83 @@ checkout_name() {
 	fi
 }
 
-# Checkouts with no workspace yet, so the picker can offer one.
+# Workspace names declared in .tmux-workspace.json files under the project
+# directory, as "<alias>\t<directory of the file>". A file lists its names under
+# "aliases". The search follows symlinks and is depth-capped, because a project
+# directory is sometimes $HOME.
+aliases() {
+	[ -n "$ALIASES" ] || ALIASES=$(
+		find -L "$(project_dir)" -maxdepth 3 \
+			\( -name .git -o -name .claude -o -name node_modules -o -name .venv \) -prune \
+			-o -name .tmux-workspace.json -print 2>/dev/null |
+			while read -r file; do
+				jq -r --arg d "${file%/*}" '.aliases[]? | "\(.)\t\($d)"' "$file" 2>/dev/null
+			done
+	)
+	printf '%s\n' "$ALIASES"
+}
+
+# Whether aliases() would read a .tmux-workspace.json in this directory: the
+# project directory or a directory up to two levels below it, outside the
+# pruned trees. Checkouts live under .claude, so they never qualify.
+searchable() {
+	root=$(project_dir)
+	case "$1" in
+	"$root") return 0 ;;
+	"$root"/*) ;;
+	*) return 1 ;;
+	esac
+	rel=${1#"$root"/}
+	case "/$rel/" in
+	*/.git/* | */.claude/* | */node_modules/* | */.venv/*) return 1 ;;
+	esac
+	[ "$(printf '%s' "$rel" | tr -cd / | wc -c)" -le 1 ]
+}
+
+# Adds a workspace name to the aliases of the .tmux-workspace.json in a
+# directory, creating the file if needed.
+alias_add() {
+	searchable "$2" || return 0
+	file="$2/.tmux-workspace.json"
+	{ cat "$file" 2>/dev/null || echo '{}'; } |
+		jq --arg n "$1" 'if any(.aliases[]?; . == $n) then . else .aliases = (.aliases // []) + [$n] end' \
+			> "$file.tmp" && mv "$file.tmp" "$file" || rm -f "$file.tmp"
+}
+
+# Removes a name from every .tmux-workspace.json that declares it. A file left
+# with nothing in it is deleted.
+alias_remove() {
+	aliases | awk -F'\t' -v n="$1" '$1 == n { print $2 }' | sort -u | while read -r dir; do
+		file="$dir/.tmux-workspace.json"
+		jq --arg n "$1" '.aliases -= [$n] | if .aliases == [] then del(.aliases) else . end' "$file" \
+			> "$file.tmp" || { rm -f "$file.tmp"; continue; }
+		if [ "$(jq -c . "$file.tmp")" = '{}' ]; then
+			rm -f "$file" "$file.tmp"
+		else
+			mv "$file.tmp" "$file"
+		fi
+	done
+}
+
+# Checkouts and aliases with no workspace yet, so the picker can offer one.
 unclaimed() {
 	live=$(workspaces | cut -f2)
-	# Materialised before the loop: each iteration is a subshell, so a cache
-	# filled inside one dies with it.
-	CHECKOUTS=$(checkouts)
-	checkouts | while read -r dir; do
-		[ -n "$dir" ] || continue
-		name=$(checkout_name "$dir")
-		printf '%s\n' "$live" | grep -qxF "$name" || printf '%s\t%s\n' "$name" "$dir"
-	done
+	# Names are derived and matched in awk passes: a process per checkout makes
+	# the picker slow on a project with dozens of worktrees. A checkout name
+	# follows checkout_name: the leaf directory, or the path below the worktree
+	# root when another checkout shares that leaf.
+	# One stream: "L\t<live name>" rows first, then "C\t<name>\t<directory>" rows.
+	{
+		printf '%s\n' "$live" | sed 's/^/L	/'
+		checkouts | awk -v d="$(project_dir)/.claude/worktrees/" '
+			NF { rel = substr($0, length(d) + 1); leaf = rel; sub(/^.*\//, "", leaf)
+			     dirs[++n] = $0; rels[n] = rel; leaves[n] = leaf; count[leaf]++ }
+			END { for (i = 1; i <= n; i++)
+			          printf "C\t%s\t%s\n", (count[leaves[i]] > 1 ? rels[i] : leaves[i]), dirs[i] }'
+		aliases | sed 's/^/C	/'
+	} | awk -F'\t' '
+		$1 == "L" { taken[$2] = 1; next }
+		$2 != "" && !($2 in taken) { print $2 "\t" $3 }'
 }
 
 # The project's workspaces in the user's order, as "<session id>\t<workspace>".
@@ -183,6 +249,25 @@ order() {
 	)
 	printf '%s\n' "$ordered" | cut -f2 | config_put "$proj" "$(project_dir "$proj")"
 	printf '%s\n' "$ordered"
+}
+
+# Reorders rows by how recently their session was last active, most recent
+# first. Only the picker uses this — the bar and next/prev keep the manual
+# order from order(), since that order is the user's to set. Rows are
+# "...\t<session id>"; a row whose id matches no live session (an unclaimed
+# checkout has none) sorts last.
+by_activity() {
+	awk -F'\t' '
+		BEGIN {
+			cmd = "tmux list-sessions -F \"#{session_id}\t#{session_activity}\""
+			while ((cmd | getline line) > 0) {
+				split(line, a, "\t")
+				act[a[1]] = a[2]
+			}
+			close(cmd)
+		}
+		{ print (act[$NF] + 0) "\t" $0 }
+	' | sort -t "$(printf '\t')" -k1,1nr | cut -f2-
 }
 
 # Swap the active workspace with its neighbour, and stop at either end rather
@@ -289,13 +374,23 @@ entries() {
 	fi
 }
 
+# A red bar after a workspace's label while any of its windows holds an unread
+# Claude notification mark (see cc-alert.sh). Resolved here rather than as a
+# live format: a format can only read the drawing client's own session.
+alert_mark() {
+	tmux list-windows -t "$1" -F '#{@cc_alert}' 2>/dev/null | grep -qx 1 &&
+		printf '#[fg=#f38ba8]▌'
+}
+
 list() {
+	sep=
 	printf '%s\n' "$2" | while IFS="	" read -r id name; do
 		[ -n "$id" ] || continue
 		[ "$name" = "$1" ] && label=main || label=$(shorten "$name" "$3")
-		printf '#{?%s,#[range=user|S:%s]#{?#{==:#{client_session},%s},#[fg=#11111b#,bg=#89dceb#,bold],#[fg=#89dceb]} %s #[default]#[norange] ,}' \
-			"$4" "$id" "$(session_name "$1" "$name")" \
-			"$(printf '%s' "$label" | sed 's/#/##/g')"
+		printf '#{?%s,%s#[range=user|S:%s]#{?#{==:#{client_session},%s},#[fg=#11111b#,bg=#89dceb#,bold],#[fg=#89dceb]} %s%s #[default]#[norange],}' \
+			"$4" "$sep" "$id" "$(session_name "$1" "$name")" \
+			"$(printf '%s' "$label" | sed 's/#/##/g')" "$(alert_mark "$id")"
+		sep='#[fg=#585b70]│#[default]'
 	done
 }
 
@@ -309,9 +404,9 @@ summary() {
 		[ -n "$id" ] || continue
 		i=$((i + 1))
 		[ "$name" = "$1" ] && label=main || label=$(shorten "$name" "$3")
-		printf '#{?%s,#{?#{==:#{client_session},%s},#[fg=#11111b#,bg=#89dceb#,bold] %s #[default] ,},}' \
+		printf '#{?%s,#{?#{==:#{client_session},%s},#[fg=#11111b#,bg=#89dceb#,bold] %s%s #[default] ,},}' \
 			"$4" "$(session_name "$1" "$name")" \
-			"$(printf '%s' "$label" | sed 's/#/##/g')"
+			"$(printf '%s' "$label" | sed 's/#/##/g')" "$(alert_mark "$id")"
 	done
 }
 
@@ -354,16 +449,24 @@ render() {
 	done
 	# Right-aligned tail: lit while the prefix key table is active, which covers
 	# the prefix itself and the repeat-time window an -r binding leaves open.
-	bar="$bar#[align=right]#{?client_prefix,#[bg=#fab387#,fg=#11111b#,bold] PREFIX #[default] ,}"
+	bar="$bar#[align=right]#{?client_prefix,#[bg=#fab387#,fg=#11111b#,bold] P #[default] ,}"
+	bar="$bar#{?#{==:#{pane_mode},copy-mode},#[bg=#89b4fa#,fg=#11111b#,bold] cp #[default] ,}"
+	bar="$bar#{?selection_active,#[bg=#a6e3a1#,fg=#11111b#,bold] v #[default] ,}"
+	bar="$bar#{?rectangle_toggle,#[bg=#f9e2af#,fg=#11111b#,bold] R #[default] ,}"
 	tmux set -g 'status-format[1]' "$bar"
 }
 
-# A name matching a checkout gives a checkout workspace rooted there; anything
-# else shares the project's directory unless one is given. Prints
+# A name matching an alias or a checkout gives a workspace rooted there;
+# anything else shares the project's directory unless one is given. Prints
 # "<workspace>\t<directory>".
 resolve() {
 	if [ -n "$2" ]; then
 		printf '%s\t%s\n' "$1" "$2"
+		return
+	fi
+	dir=$(aliases | awk -F'\t' -v n="$1" '$1 == n { print $2; exit }')
+	if [ -n "$dir" ]; then
+		printf '%s\t%s\n' "$1" "$dir"
 		return
 	fi
 	root=$(project_dir)
@@ -377,18 +480,30 @@ resolve() {
 	fi
 }
 
-# A session per workspace, created on demand. tmux rewrites ":" and "." in a
-# session name, so the id is read back from the creation rather than
-# reconstructed from the name we asked for.
+# A session per workspace, created on demand, and recorded as an alias of its
+# directory so the picker offers it again once it closes. tmux rewrites ":" and
+# "." in a session name, so the id and the recorded name are read back from the
+# creation rather than reconstructed from the name we asked for.
 create() {
 	id=$(order | awk -F'\t' -v n="$1" '$2 == n { print $1; exit }')
-	[ -n "$id" ] || id=$(tmux new-session -dP -F '#{session_id}' \
-		-s "$(session_name "$project" "$1")" -c "$2")
+	if [ -z "$id" ]; then
+		id=$(tmux new-session -dP -F '#{session_id}' \
+			-s "$(session_name "$project" "$1")" -c "$2")
+		name=$(tmux display-message -p -t "$id" '#{session_name}')
+		alias_add "${name##*@}" "$2"
+	fi
 	printf '%s\n' "$id"
 }
 
 ensure() {
 	tmux switch-client -t "$(create "$1" "$2")"
+}
+
+# The picker's rows, as "<display>\t<kind>\t<target>": live workspaces by
+# recent activity, then "+" rows for checkouts and aliases with no workspace.
+pick_rows() {
+	order     | awk -F'\t' -v p="$project" '{ print "  " ($2 == p ? "main" : $2) "\ts\t" $1 }' | by_activity
+	unclaimed | awk -F'\t' '{ print "+ " $1 "\tc\t" $2 }'
 }
 
 hop() {
@@ -419,16 +534,24 @@ closed() {
 }
 
 case "$1" in
+pick-rows)
+	require_project
+	pick_rows
+	;;
+unalias)
+	require_project
+	# Takes the picker's display column, so strips its two-character marker.
+	name=${2#??}
+	[ "$name" = main ] || alias_remove "$name"
+	;;
 pick)
 	require_project
 	sel=$(
-		{
-			order      | awk -F'\t' -v p="$project" '{ print "  " ($2 == p ? "main" : $2) "\ts\t" $1 }'
-			unclaimed  | awk -F'\t' '{ print "+ " $1 "\tc\t" $2 }'
-		} | fzf --reverse --with-nth=1 --delimiter='\t' \
+		pick_rows | fzf --reverse --with-nth=1 --delimiter='\t' \
 			--bind 'right-click:abort' \
+			--bind 'ctrl-x:execute-silent(workspace.sh unalias {1})+reload(workspace.sh pick-rows)' \
 			--prompt='workspace> ' \
-			--header='+ marks a checkout with no workspace yet · right-click to close'
+			--header='+ marks a checkout or alias with no workspace yet · ctrl-x removes an alias · right-click to close'
 	) || exit 0
 	[ -n "$sel" ] || exit 0
 	arg=$(printf '%s' "$sel" | cut -f3)
@@ -436,6 +559,17 @@ pick)
 	s) tmux switch-client -t "$arg" ;;
 	c) ensure "$(printf '%s' "$sel" | cut -f1 | sed 's/^+ //')" "$arg" ;;
 	esac
+	;;
+windows)
+	sel=$(
+		tmux list-windows -F '#{?window_active,*, } #{window_index}: #{window_name}	#{window_id}' \
+			| fzf --reverse --with-nth=1 --delimiter='\t' \
+				--bind 'right-click:abort' \
+				--prompt='window> ' \
+				--header='* marks the active window'
+	) || exit 0
+	[ -n "$sel" ] || exit 0
+	tmux select-window -t "$(printf '%s' "$sel" | cut -f2)"
 	;;
 next | prev)
 	require_project
@@ -480,7 +614,7 @@ click)
 	esac
 	;;
 *)
-	echo "usage: workspace.sh pick|next|prev|new <name> [dir]|add <name> [dir]|move left|right|render|closed <session>|click <range>" >&2
+	echo "usage: workspace.sh pick|pick-rows|unalias <row>|next|prev|new <name> [dir]|add <name> [dir]|move left|right|render|closed <session>|click <range>" >&2
 	exit 2
 	;;
 esac

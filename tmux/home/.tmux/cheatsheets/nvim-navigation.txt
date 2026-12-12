@@ -1,0 +1,69 @@
+  NEOVIM NAVIGATION  (LazyVim + Snacks)          <leader> = Space    q = close
+  ===========================================================================
+
+  JUMP, THEN COME BACK
+    gd               Go to definition
+    Ctrl-o / Ctrl-i  Back / forward through the jumplist
+    gr               References (picker)
+    gy               Type definition (use on a variable, e.g. `store`)
+    gI               Implementations
+    K  / gK          Hover docs / signature help
+    ]] / [[          Next / previous use of the symbol under the cursor
+    gy, gd, gr work in NORMAL mode only: press Esc first.
+
+  FIND THINGS ANYWHERE
+    <leader><space>  Find files (project root)
+    <leader>/        Grep (project root)
+    <leader>sG       Grep (folder Nvim started in)
+    <leader>sw       Grep the word under the cursor
+    <leader>ss       Symbols in this file
+    <leader>sS       Symbols in the workspace
+    <leader>,        Open buffers
+    <leader>fr       Recent files
+    <leader>sR       Resume the last picker
+
+  INSIDE ANY PICKER
+    Ctrl-g           Toggle live mode: Snacks filters and ranks locally
+    ^Store$          fzf syntax: ^ starts with, $ ends with, 'x exact
+    Ctrl-q           Send results to the quickfix list
+    ]q / [q          Next / previous quickfix item
+
+  MOVE INSIDE A FILE
+    s + 2 chars      flash: jump to any visible spot
+    S                flash treesitter: select a whole node
+    ]f / [f          Next / previous function start
+    ]c / [c          Next / previous class
+    ]d / [d          Next / previous diagnostic
+    <leader>cs       Symbol outline (Trouble side panel)
+
+  BUFFERS  (Cursor tabs; global, any split can show any buffer)
+    Shift-h / Shift-l  Previous / next buffer   (also [b / ]b)
+    <leader>bb         Toggle to the last buffer   (also <leader>`)
+    <leader>bj         Jump to a buffer by letter label
+    [B / ]B            Move the buffer left / right in the bar
+    <leader>bp         Pin a buffer
+    <leader>bd         Close buffer (keeps the split)
+    <leader>bo         Close all other buffers
+    <leader>bP         Close all unpinned buffers
+
+  WINDOWS  (Cursor editor groups; <leader>w = Ctrl-w)
+    <leader>| / <leader>-  Split right / split below
+    Ctrl-h/j/k/l       Move between splits (not tmux panes)
+    <leader>wd         Close the split (buffer stays open)
+    <leader>wo         Close all other splits
+    <leader>wm         Zoom the split and back
+    <leader>w=         Make all splits the same size
+    Ctrl-Arrow         Resize the split
+    <leader>wx         Swap with the next split
+    <leader>wH/J/K/L   Move the split to far left / bottom / top / right
+    <leader>wT         Move the split into a new tab page
+
+  TAB PAGES  (separate layouts, like a second Cursor window)
+    <leader><tab><tab> New tab page
+    <leader><tab>] / [ Next / previous tab page
+    <leader><tab>d     Close the tab page
+
+  NOTES
+    Pick a Python venv with <leader>cv.
+    LSP status: :checkhealth vim.lsp   (:LspInfo is gone in Nvim 0.12)
+    Help on a Snacks module: :help snacks-picker

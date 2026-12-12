@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# __#__~/.tmux/scripts/popup-nvim__#__
+# Usage: popup-nvim [+line] <file>
+# An $EDITOR/$VISUAL for agent prompts. Opens <file> in nvim in a tmux popup
+# over the calling pane (in place outside tmux), in insert mode at the end of
+# <line>, or of the last line when no line is given.
+#   Ctrl+S  save and close
+#   Ctrl+Q  close and restore <file> to its content at launch, so the agent
+#           keeps its prompt unchanged
+# The name must contain "nvim" as a word: Claude Code passes +line only to
+# editors whose name matches its vi-family list.
+set -euo pipefail
+
+line='$'
+if [[ "${1:-}" == +* ]]; then
+  line="${1#+}"
+  shift
+fi
+file="$1"
+
+backup=$(mktemp "${TMPDIR:-/tmp}/popup-nvim.XXXXXX")
+trap 'rm -f "$backup"' EXIT
+cp "$file" "$backup"
+
+nvim_args=(
+  nvim "+$line" -c 'startinsert!'
+  # Buffer-local, so they win over nvim's default insert-mode <C-s>
+  # (LSP signature help).
+  -c 'nnoremap <buffer> <C-s> <Cmd>wq<CR>' -c 'inoremap <buffer> <C-s> <Cmd>wq<CR>'
+  -c 'nnoremap <buffer> <C-q> <Cmd>cq<CR>' -c 'inoremap <buffer> <C-q> <Cmd>cq<CR>'
+  "$file"
+)
+
+status=0
+if [ -n "${TMUX:-}" ] && [ -n "${TMUX_PANE:-}" ]; then
+  # display-popup runs its command through a shell, so every argument is quoted.
+  tmux display-popup -E -t "$TMUX_PANE" -w 80% -h 80% -d "$PWD" \
+    -T " prompt  ^S save  ^Q discard " "$(printf '%q ' "${nvim_args[@]}")" || status=$?
+else
+  "${nvim_args[@]}" || status=$?
+fi
+
+# Both agents report a non-zero editor exit as an error, so a discard restores
+# the file and exits cleanly.
+if [ "$status" -ne 0 ]; then
+  cp "$backup" "$file"
+fi

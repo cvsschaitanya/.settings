@@ -50,6 +50,25 @@ active: after the prefix key, and through the window a repeating binding leaves
 open, during which the next press needs no prefix. A project with one workspace
 has no bar, so its chip appears at the right of the status line instead.
 
+## Notification marks
+
+A red `▌` after a name means a Claude session there sent a notification you have
+not seen. It marks two places:
+
+- **Window** — the window holding the Claude pane, after its name in the window
+  list. Claude Code's `Notification` hook sets it
+  (`~/.claude/hooks/notify-on-notification.sh`), and only when that hook also
+  sends a desktop alert. So no mark appears while you are focused on the pane,
+  and none for the "waiting for your input" idle ping.
+- **Workspace** — after its label in the bar, while any of its windows has a
+  mark. Nothing stores it: each render works it out from the windows, so it
+  goes away when the last window mark clears.
+
+A window's mark clears when the window comes into view: you switch to it, you
+switch to its workspace while it is the active window, or you come back to the
+terminal while it is active. The mark is the window option `@cc_alert`, set and
+cleared by `~/.tmux/scripts/cc-alert.sh`.
+
 ## Keys
 
 Workspaces answer the same shape of keys as windows. All four repeat, so hold
@@ -77,6 +96,26 @@ one creates a checkout workspace rooted there.
 
 A checkout is listed by its directory name, qualified with the path back to
 `.claude/worktrees/` only when another checkout shares that name.
+
+**Aliases** are workspace names declared in a `.tmux-workspace.json` file
+anywhere within three levels of the project directory, including the project
+directory itself; symlinked directories count.
+
+```json
+{ "aliases": ["dp", "interview"] }
+```
+
+Each alias with no workspace is listed as a `+` entry, and choosing it creates
+a workspace of that name rooted in the file's directory. `prefix N` with an
+alias does the same.
+
+Creating a workspace adds its name to the aliases of its directory's file,
+creating the file if needed, so a closed workspace stays one pick away. A
+directory the search does not read gets no file: checkouts, and directories
+more than two levels below the project directory.
+
+`ctrl-x` in the picker removes the highlighted name from every file that lists
+it. A file left empty is deleted. The workspace itself, if open, stays open.
 
 ## Creating workspaces
 
@@ -135,5 +174,6 @@ left it in, while a numbered throwaway session leaves nothing behind.
 | Path | Purpose |
 |---|---|
 | `~/.tmux/scripts/workspace.sh` | all behaviour |
+| `~/.tmux/scripts/cc-alert.sh` | sets and clears notification marks |
 | `~/.tmux/workspaces/` | one config per project |
 | `~/.tmux.conf` | key bindings and the hooks that keep the bar current |
