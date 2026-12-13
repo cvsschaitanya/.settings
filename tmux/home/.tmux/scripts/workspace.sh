@@ -453,6 +453,8 @@ render() {
 	bar="$bar#{?#{==:#{pane_mode},copy-mode},#[bg=#89b4fa#,fg=#11111b#,bold] cp #[default] ,}"
 	bar="$bar#{?selection_active,#[bg=#a6e3a1#,fg=#11111b#,bold] v #[default] ,}"
 	bar="$bar#{?rectangle_toggle,#[bg=#f9e2af#,fg=#11111b#,bold] R #[default] ,}"
+	# Pass-through (F12): every key goes to the pane, e.g. a nested remote tmux.
+	bar="$bar#{?#{==:#{client_key_table},off},#[bg=#f38ba8#,fg=#11111b#,bold] OFF #[default] ,}"
 	tmux set -g 'status-format[1]' "$bar"
 }
 
